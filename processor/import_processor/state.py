@@ -25,6 +25,7 @@ class ImportGraphState(TypedDict):
     md_content: str
     chunks: list
     item_name: str
+    image_infos: list  # 图片信息：存 MinIO 后的对象名、在原文档里的位置
 
     # --- 数据库相关 ---保存向量数据
     embeddings_content: list
@@ -43,6 +44,7 @@ graph_default_state: ImportGraphState = {
     "md_content": "",
     "chunks": [],
     "item_name": "",
+    "image_infos": [],
     "embeddings_content": [],
 }
 
