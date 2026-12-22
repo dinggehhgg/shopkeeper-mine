@@ -18,6 +18,19 @@ from utils.path_util import PROJECT_ROOT
 from common.logging.logger import logger, node_log
 from processor.import_processor.state import ImportGraphState
 
+
+# 1. 先从state中 获取pdf_path,local_dir,file_title
+def step_1_validate_and_get_data(state):
+    # 1. 先从state中 获取pdf_path,local_dir,file_title
+    pdf_path = state.get("pdf_path")
+    local_dir = state.get("local_dir")
+    file_title = state.get("file_title")
+    # 2. 校验参数
+    # 2.0 为了方便后续使用 把path字符串转为path对象
+    pdf_path_obj = Path(pdf_path)
+
+
+
 @node_log("node_pdf_to_md")
 def node_pdf_to_md(state: ImportGraphState) -> ImportGraphState:
     """
