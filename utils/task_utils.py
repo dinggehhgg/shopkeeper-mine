@@ -6,7 +6,8 @@ from .sse_utils import push_to_session
 # ---------------------------
 # key: task_id
 # value: 节点名列表（原始英文/节点ID）
-_tasks_running_list: Dict[str, List[str]] = {}
+
+_tasks_running_list: Dict[str, List[str]] = {}  #定义了俩个字典,类型标注为[str, List[str]]的形式,一个运行状态,一个结束状态
 _tasks_done_list: Dict[str, List[str]] = {}
 
 # key: task_id

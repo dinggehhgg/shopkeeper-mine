@@ -1,8 +1,10 @@
+from pathlib import Path
+
 from processor.import_processor.state import ImportGraphState, create_default_state
 from utils.task_utils import add_running_task, add_done_task, get_running_task_list
 
 from common.logging.logger import logger, node_log
-from processor.import_processor.state import ImportGraphState
+
 
 
 @node_log("node_entry")
@@ -16,11 +18,71 @@ def node_entry(state: ImportGraphState) -> ImportGraphState:
     3. 设置 state 中的路由标记 (is_pdf_read_enabled / is_md_read_enabled)。
     """
     # 模拟简单的路由逻辑，防止报错 (仅 node_entry 需要)
-    if "local_file_path" in state:
-        path = state["local_file_path"]
-        if path.endswith(".pdf"):
-            state["is_pdf_read_enabled"] = True
-        elif path.endswith(".md"):
-            state["is_md_read_enabled"] = True
+
+    add_running_task(state['task_id'], 'node_entry')  # 初始化节点并把当前节点名称压入running字典
+    #获取文件地址
+    local_file_path=state.get('local_file_path')
+    if not local_file_path:#如果没有传地址,就直接跳出
+        logger.warning("local_file_path is None")
+        return state
+
+    if local_file_path.endswith('.pdf'):
+
+
+        # --- 流程控制标记 ---
+        state['is_md_read_enabled'] = False
+        state['is_pdf_read_enabled'] = True
+
+        # --- 路径相关 ---
+
+        state['pdf_path']=local_file_path  # pdf地址 文件 <- local_file_path
+        state['md_path'] = None
+
+    elif local_file_path.endswith('.md'):
+        state['is_md_read_enabled'] = True
+        state['is_pdf_read_enabled'] = False
+        state['md_path'] = local_file_path
+        state['pdf_path'] = None
+
+    else:
+        logger.warning( f"节点:resolve_input_file, 不支持的文件类型: {local_file_path}，终止流程")
+        return state
+    state["file_title"] = Path(local_file_path).stem
+
+    add_done_task(state['task_id'], 'node_entry')
+
+
+
 
     return state
+
+
+if __name__ == '__main__':
+    # 单元测试：覆盖不支持类型、MD、PDF三种场景
+    logger.info("===== 开始node_entry节点单元测试 =====")
+
+    # 测试1: 不支持的TXT文件
+    test_state1 = create_default_state(
+        task_id="test_task_001",
+        local_file_path="联想海豚用户手册.txt"
+    )
+    node_entry(test_state1)
+    logger.info(f"测试1结果: {test_state1}")
+
+    # 测试2: MD文件
+    test_state2 = create_default_state(
+        task_id="test_task_002",
+        local_file_path="小米用户手册.md"
+    )
+    node_entry(test_state2)
+    logger.info(f"测试2结果: {test_state2}")
+
+    # 测试3: PDF文件
+    test_state3 = create_default_state(
+        task_id="test_task_003",
+        local_file_path="万用表的使用.pdf"
+    )
+    node_entry(test_state3)
+    logger.info(f"测试3结果: {test_state3}")
+
+    logger.info("===== 结束node_entry节点单元测试 =====")
