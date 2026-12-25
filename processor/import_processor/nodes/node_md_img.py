@@ -9,7 +9,6 @@ from typing import Tuple, List
 from langchain_core.messages import HumanMessage
 from langchain_core.output_parsers import StrOutputParser
 from minio.deleteobjects import DeleteObject
-from openai.resources import images
 
 from common.config.lm_config import lm_config
 from common.config.minio_config import minio_config
@@ -104,21 +103,103 @@ def node_md_img(state: ImportGraphState) -> ImportGraphState:
     # 2. 准备模型对象
     vl_model = get_llm_client(lm_config.vl_model)
 
+    for image_name,image_path,image_content  in image_infos:
+        image_prompt_text = load_prompt(
+            "image_summary",
+            root_folder=state["file_title"],
+            image_content=image_content
+        )
+        #用base64把一个字节文件转为base64文件，然后转为大模型能看的utf-8
+        image_base64_str=base64.b64encode(image_path.read_bytes()).decode("utf-8")
+        message = HumanMessage(
+            content=[
+                {"type": "text", "text": image_prompt_text},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{guess_type(image_name)[0]};base64,{image_base64_str}"},
+                },
+            ]
+        )
+        chains = vl_model | StrOutputParser()
+        req=chains.invoke([message])
+        summary_image_dict[image_name] = req
 
 
+    logger.info(f"!!!!!!!!!!!!!!!!!{summary_image_dict}")
+    logger.info(f"!!!!!!!!!!!!!!!!!{image_infos}")
 
 
+    image_url_dict = {}
+    #存图片
+    #拿到minio链接对象
+    minio_client = get_minio_client()
 
 
+    file_title=state["file_title"]
 
+    #生成图片对象，拿到这个文件全部图片
+    list_objects = minio_client.list_objects(
+        prefix=minio_config.minio_img_dir[1:] + "/" + file_title,
+        bucket_name=minio_config.bucket_name,
+    )
 
+    # 2.3 把list中的每一个值都包装成DeleteObject对象
+    delete_object_list = [DeleteObject(obj.object_name) for obj in list_objects]
 
+    # 2.4 删除
+    errors = minio_client.remove_objects(
+        bucket_name=minio_config.bucket_name,
+        delete_object_list=delete_object_list
+    )
 
+    # 2.5 判断删除是否有异常
+    for error in errors:
+        logger.warning(f"删除某个图片出现问题：{error}")
 
+    # 3. 重新上传本次的所有文件
+    for image_name, image_path, _ in image_infos:
 
+        # 3.1 上传某个图片
+        try:
+            minio_client.fput_object(
+                bucket_name=minio_config.bucket_name,
+                object_name=minio_config.minio_img_dir + "/" + file_title + "/" + image_name,
+                file_path=image_path,
+                content_type=guess_type(image_name)[0]
+            )
+        except:
+            logger.warning(f"{image_name}上传失败")
 
+        # 4. 保存每个图片的地址 并返回
+        url = f"http://{minio_config.endpoint}/{minio_config.bucket_name}{minio_config.minio_img_dir}/{file_title}/{image_name}"
+        image_url_dict[image_name] = url
 
+    logger.info(f"!!!!!!!!!!!!!!!{image_url_dict}")
+    new_md_content = md_content
+    for image_name, image_summary in summary_image_dict.items():
+        image_url = image_url_dict.get(image_name)
 
+        # 2. 拼接一个新的图片引入字符串
+        new_image_info = f"![{image_summary}]({image_url})"
+
+        # 3. 替换:先通过正则 找到这个图片对应的字符串 才能执行替换
+        pattern = re.compile(r"!\[.*?\]\(.*?" + re.escape(image_name) + r".*?\)")
+
+        # pattern.sub(new,str)-->去str中找到pattern对应的位置 执行替换为 new  -->返回被替换好的新字符串
+        # new 有两种写法:1.str(在替换的过程中 str中有特殊字符 不会被识别为普通字符串)  2. 返回str的匿名函数(就算str中有特殊字符 也不会被特殊处理)
+        new_md_content = pattern.sub(lambda _: new_image_info, new_md_content)
+
+        md_path_obj_new = md_path_obj.with_name(f"{md_path_obj.stem}_new.md")
+
+    # 2. 向md写入数据
+    md_path_obj_new.write_text(new_md_content, encoding="utf-8")
+
+    # 8. 更新state
+    state["md_path"] = md_path_obj_new
+    state["md_content"] = new_md_content
+    #
+    # # 9. 任务状态管理
+    add_done_task(state["task_id"], "node_md_img")
     return state
 
 
@@ -129,4 +210,4 @@ if __name__ == "__main__":
             'md_path': 'D:\\ShopKeeper\\output\\万用表RS-12的使用1\\万用表RS-12的使用1.md',
             'file_title': '万用表RS-12的使用1', 'md_content': '', 'chunks': [], 'item_name': '', 'image_infos': [],
             'embeddings_content': []}
-    node_md_img(state)
+    logger.info(  node_md_img(state))
