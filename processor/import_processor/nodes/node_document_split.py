@@ -36,7 +36,7 @@ def step_2_split_document_by_title(md_content, file_title):
     current_content_lines: list[str] = []    # 当前标题下的正文行缓冲
     is_code: bool = False                    # 是否在代码块内部
     last_level: int = 1                             #标题层级
-    #用splitline函数切成行
+    #用splitlines函数切成行
 
     document_lines = md_content.splitlines()
 
@@ -97,6 +97,91 @@ def step_2_split_document_by_title(md_content, file_title):
         })
     return chunks
 
+CHUNK_SIZE = 500        # 一个子块的目标长度
+CHUNK_OVERLAP = 50      # 相邻子块重叠 50 字，防止一句话被切两半
+CHUNK_MIN = 400         # 小于它 → 算碎块，后面要考虑合并
+CHUNK_MAX_SIZE = 700    # 合并后的天花板，超过就不合
+
+#step_3 精细化切分
+def _split_chunk_content(chunk):
+    #定义返回值
+    sub_chunks = []#切后的属性
+    context=chunk["content"]
+    title = chunk["title"]+':'
+    real_context=context[len(title):]
+    chunk_min_size = CHUNK_MIN - len(title)
+
+    spliter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE-len(title),
+        chunk_overlap=CHUNK_OVERLAP,
+        separators=["\n", "。", "!", "！", ",", "，", "?", "？", ";", "；", " "],
+
+    )
+    pieces = spliter.split_text(real_context)
+
+
+    base = None
+    merged = []
+    for piece in pieces:
+        if base is None:
+            base = piece
+            continue
+        if len(base) > chunk_min_size or len(base) + len(piece) + len(title) > CHUNK_MAX_SIZE:
+            merged.append(base)  # 够 400 了，或者加起来超 700 → 收起 base
+            base = piece
+            continue
+
+        base = base + "\n" + piece  # 剩下情况：不够 400 且合了不超 700 → 合
+    if base is not None:
+        merged.append(base)
+
+
+
+    #编号
+    for index, text in enumerate(merged, start=1):
+        sub_chunks.append({
+            "title": f"{chunk['title']}_{index}",
+            "file_title": chunk["file_title"],
+            "content": title + text,
+            "parent_title": chunk["title"],
+            "part": index,
+        })
+    return sub_chunks
+
+def step_3_refine_split_and_merge_chunks(chunks):
+    refine_chunks = []
+    for chunk in chunks:
+        if len(chunk["content"]) > 600:      # 只切超长的，其他原样留下
+            refine_chunks.extend(_split_chunk_content(chunk))
+        else:
+            refine_chunks.append(chunk)
+    return refine_chunks
+
+
+def step_4_padding_chunks_metadata(chunks):
+    # 逐块检查，缺啥补啥（就地改，不用返回）
+    for chunk in chunks:
+        if not chunk.get("parent_title"):
+            chunk["parent_title"] = chunk["title"]   # 没被切过的块：它的父标题就是自己
+        if not chunk.get("part"):
+            chunk["part"] = 1                        # 没被切过的块：只有 1 片
+
+
+def step_5_backup_chunks_json(chunks, md_path):
+    md_dir = Path(md_path).parent                        # md 文件所在的文件夹
+    file_title = chunks[0]["file_title"]                 # 用文档名当 json 文件名
+    json_path = md_dir / f"{file_title}.json"            # 拼出 xxx.json 的完整路径
+    json_path.write_text(
+        json.dumps(chunks, ensure_ascii=False, indent=2),  # 中文不转义 \uXXXX，缩进 2 格好看
+        encoding="utf-8",
+    )
+    logger.info(f"step_5 → chunks 已备份到 {json_path}")
+
+
+
+
+
+
 
 
 
@@ -120,6 +205,30 @@ def node_document_split(state: ImportGraphState) -> ImportGraphState:
     2. 对过长的段落进行二次切分。
     3. 生成包含 Metadata (标题路径) 的 Chunk 列表。
     """
+    # 0. 标记节点开始
+    add_running_task(state["task_id"], "node_document_split")
+
+    # 1. 取数 + 校验
+    md_content, md_path, file_title = step_1_validate_and_get_data(state)
+
+    # 2. 按标题切
+    chunks = step_2_split_document_by_title(md_content, file_title)
+
+    # 3. 超长块再切 + 合并
+    chunks = step_3_refine_split_and_merge_chunks(chunks)
+
+    # 4. 补属性
+    step_4_padding_chunks_metadata(chunks)
+
+    # 5. 备份 json
+    step_5_backup_chunks_json(chunks, md_path)
+
+    # 6. 写回 state —— 下游节点只认 state["chunks"]
+    state["chunks"] = chunks
+
+    # x. 标记节点完成
+    add_done_task(state["task_id"], "node_document_split")
+
     return state
 
 if __name__ == "__main__":
@@ -139,3 +248,18 @@ if __name__ == "__main__":
     logger.info(f"step_2 → 共 {len(chunks)} 块")
     for i, c in enumerate(chunks, start=1):
         logger.info(f"[{i}] title={c['title']!r} | content前25字={c['content'][:25]!r}")
+
+    # step_3
+    chunks = step_3_refine_split_and_merge_chunks(chunks)
+    logger.info(f"step_3 → 共 {len(chunks)} 块")
+    for i, c in enumerate(chunks, start=1):
+        logger.info(f"[{i}] title={c['title']!r} part={c.get('part')} 长度={len(c['content'])}")
+
+    # step_4
+    step_4_padding_chunks_metadata(chunks)
+    logger.info(f"step_4 → 补完属性，缺属性的块: "
+                f"{[i for i, c in enumerate(chunks, 1) if not c.get('parent_title') or not c.get('part')]}")
+
+    # step_5
+    step_5_backup_chunks_json(chunks, md_path)
+    logger.info(f"step_5 → json 备份完成，共 {len(chunks)} 块")
