@@ -3,6 +3,7 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage
 from langchain_core.output_parsers import StrOutputParser
+from pymilvus import DataType
 
 from common.config.milvus_config import milvus_config
 from common.logging.logger import logger, node_log
@@ -79,15 +80,76 @@ def step_4_prepare_item_name_collection():
     返回: (client, collection_name)
     """
 
+    client = get_milvus_client()
+    if not client:
+        raise RuntimeError("Milvus 客户端连接失败，无法准备 kb_item_names 集合")
+    #拿到集合名称
+    collection_name = milvus_config.item_name_collection
+    if not client.has_collection(collection_name):
 
-def step_5_insert_item_name_data(client, collection_name, item_name, file_title):
+
+        schema=client.create_schema(auto_id=True, enable_dynamic_field=True)#创建一个schema对象,用这个对象去创建集合
+
+        schema.add_field(field_name="pk", datatype=DataType.INT64, is_primary=True, auto_id=True)
+        schema.add_field(field_name="file_title", datatype=DataType.VARCHAR, max_length=512)
+        schema.add_field(field_name="item_name", datatype=DataType.VARCHAR, max_length=512)
+        schema.add_field(field_name="dense_vector", datatype=DataType.FLOAT_VECTOR, dim=1024)
+        schema.add_field(field_name="sparse_vector", datatype=DataType.SPARSE_FLOAT_VECTOR)
+
+
+        #建立索引
+        index_params = client.prepare_index_params()
+        index_params.add_index(
+            field_name="dense_vector",
+            index_name="dense_vector_index",
+            index_type="HNSW",
+            metric_type="COSINE",
+            params={"M": 64, "efConstruction": 100},
+        )
+        index_params.add_index(
+            field_name="sparse_vector",
+            index_name="sparse_vector_index",
+            index_type="SPARSE_INVERTED_INDEX",
+            metric_type="IP",
+            params={"drop_ratio_search": 0.2},
+        )
+        client.create_collection(
+            collection_name=collection_name,
+            schema=schema,
+            index_params=index_params,
+        )
+        logger.info(f"集合 {collection_name} 创建成功")
+
+def step_5_insert_item_name_data(item_name, file_title):
     """
     step_5 向量化 + 先删后插
-    入参: client, collection_name, item_name, file_title
+    入参: item_name, file_title
     返回: 无
     """
+    # 1) 向量化：单条也要包成列表；返回 {"dense": [...], "sparse": [...]}
+    result = generate_embeddings([item_name])
+    dense_vector = result["dense"][0]      # 1024 维列表
+    sparse_vector = result["sparse"][0]    # {词号: 权重} 字典
 
+    # 2) 拿客户端与集合名（单例 + 配置）
+    client = get_milvus_client()
+    if not client:
+        raise RuntimeError("Milvus 客户端连接失败，无法写入 kb_item_names")
+    collection_name = milvus_config.item_name_collection
 
+    # 3) 先删：同 file_title 的旧实体（删的是数据，不是集合）
+    filter_expr = f"file_title == '{file_title}'"
+    client.delete(collection_name=collection_name, filter=filter_expr)
+
+    # 4) 再插：data 是列表，pk 不写（auto_id 自动生成）
+    data = [{
+        "file_title": file_title,
+        "item_name": item_name,
+        "dense_vector": dense_vector,
+        "sparse_vector": sparse_vector,
+    }]
+    client.insert(collection_name=collection_name, data=data)
+    logger.info(f"step_5 → 已写入 {collection_name}: file_title={file_title}, item_name={item_name}")
 
 
 @node_log("node_item_name_recognition")
