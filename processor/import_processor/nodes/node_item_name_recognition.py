@@ -1,7 +1,93 @@
-import sys
+import json
+from pathlib import Path
 
+from langchain_core.messages import HumanMessage
+from langchain_core.output_parsers import StrOutputParser
+
+from common.config.milvus_config import milvus_config
 from common.logging.logger import logger, node_log
 from processor.import_processor.state import ImportGraphState
+from utils.clients.milvus_utils import get_milvus_client
+from utils.lm.embedding_utils import generate_embeddings
+from utils.lm.lm_utils import get_llm_client
+from utils.load_prompt import load_prompt
+from utils.task_utils import add_running_task, add_done_task
+
+
+
+#第一步检查文件是否有问题，这部分是吧前2000字放入模型，让模型判断主题名，然后如果有就给每一段加上主题名，没有就用标题当主题名，
+#分为1.查看是否合法
+def step_1_validate_and_get_data(state):
+    """
+    step_1 取数校验
+    入参: state
+    返回: (chunks, file_title)
+    """
+    #从state中取出chunks  file_file_title 并做判空判断
+    chunks=state.get('chunks')
+    file_title=state.get('file_title')
+    if not chunks or not file_title:
+        logger.error('参数chunks, file_title,有问题')
+        raise ValueError("参数chunks, file_title,有问题")
+
+    return chunks, file_title
+
+def step_2_call_llm_return_item_name(chunks, file_title):
+    """
+    step_2 调 LLM 认主体名
+    入参: chunks(切片列表), file_title(文档名)
+    返回: item_name 字符串；识别失败返回 file_title
+    """
+    context = "\n".join(
+        f"标题:{c.get('parent_title')} , 内容: {c.get('content')}"
+        for c in chunks[:5]
+    )[:2000]
+    #拼接提示词
+    prompt_text = load_prompt("item_name_recognition", file_title=file_title, context=context)
+    llm=get_llm_client()
+    #拼接为链
+    chain = llm | StrOutputParser()
+    item_name=chain.invoke([
+        HumanMessage(content=prompt_text)
+    ]).strip()
+    if not item_name:
+        logger.warning(f"LLM 未识别出主体名，使用 file_title 兜底: {file_title}")
+        item_name=file_title
+
+    logger.info(f"step_2 → 识别主体名: {item_name}")
+    return item_name
+
+
+
+
+
+def step_3_padding_item_name_to_chunks(chunks, item_name):
+    """
+    step_3 把 item_name 贴到每个切片上
+    入参: chunks, item_name
+    返回: 无（就地改 chunks 里的 dict）
+    """
+    for chunk in chunks:
+        chunk['item_name'] = item_name
+    logger.info(f"step_3 → 已为 {len(chunks)} 个切片回填 item_name: {item_name}")
+
+
+def step_4_prepare_item_name_collection():
+    """
+    step_4 确保 kb_item_names 集合存在
+    入参: 无（读 milvus_config.item_name_collection）
+    返回: (client, collection_name)
+    """
+
+
+def step_5_insert_item_name_data(client, collection_name, item_name, file_title):
+    """
+    step_5 向量化 + 先删后插
+    入参: client, collection_name, item_name, file_title
+    返回: 无
+    """
+
+
 
 
 @node_log("node_item_name_recognition")
@@ -15,3 +101,13 @@ def node_item_name_recognition(state: ImportGraphState) -> ImportGraphState:
     3. 存入 state["item_name"] 用于后续数据幂等性清理。
     """
     return state
+
+if __name__ == "__main__":
+    # 当日老师现场用过的测试样例：华为 Mate 60 Pro 说明书
+    test_chunks = [
+        {"parent_title": "产品简介", "content": "华为 Mate 60 Pro 是华为推出的旗舰智能手机，搭载鸿蒙操作系统。"},
+        {"parent_title": "拍照功能", "content": "后置超光变摄像头，支持 4K 视频录制。"},
+        {"parent_title": "电池参数", "content": "电池容量 5000mAh，支持 88W 有线快充。"},
+    ]
+    result = step_2_call_llm_return_item_name(test_chunks, "华为 Mate 60 Pro 手机使用说明书")
+    print("识别结果:", result)
