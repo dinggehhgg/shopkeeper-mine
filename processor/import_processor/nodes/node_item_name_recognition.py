@@ -59,9 +59,6 @@ def step_2_call_llm_return_item_name(chunks, file_title):
     return item_name
 
 
-
-
-
 def step_3_padding_item_name_to_chunks(chunks, item_name):
     """
     step_3 把 item_name 贴到每个切片上
@@ -119,6 +116,7 @@ def step_4_prepare_item_name_collection():
             index_params=index_params,
         )
         logger.info(f"集合 {collection_name} 创建成功")
+    return client, collection_name
 
 def step_5_insert_item_name_data(item_name, file_title):
     """
@@ -162,14 +160,60 @@ def node_item_name_recognition(state: ImportGraphState) -> ImportGraphState:
     2. 调用 LLM 识别这篇文档讲的是什么东西 (如: "Fluke 17B+ 万用表")。
     3. 存入 state["item_name"] 用于后续数据幂等性清理。
     """
+    add_running_task(state["task_id"], "node_item_name_recognition")
+
+    chunks, file_title=step_1_validate_and_get_data(state)
+    item_name=step_2_call_llm_return_item_name(chunks, file_title)
+
+    step_3_padding_item_name_to_chunks(chunks, item_name)
+
+    client, collection_name=step_4_prepare_item_name_collection()
+
+    step_5_insert_item_name_data(item_name, file_title)
+
+    state["item_name"]=item_name
+
+    state["chunks"]=chunks
+    add_done_task(state["task_id"], "node_item_name_recognition")
+
     return state
 
 if __name__ == "__main__":
-    # 当日老师现场用过的测试样例：华为 Mate 60 Pro 说明书
+    # 整节点测试：用华为 Mate 60 Pro 说明书的 3 条切片跑完整 6 步
+    # 前置条件：Milvus 虚拟机在线、.env 模型配置有效、embedding_utils 的 logger.success 已改 info
+    # 注意：会真实调用 LLM + BGE-M3，并往 Milvus 的 kb_item_names 写 1 行
+    from processor.import_processor.state import create_default_state
+    from utils.task_utils import get_done_task_list, get_running_task_list
+
+    test_task_id = "test-item-name-001"
+    test_file_title = "华为 Mate 60 Pro 手机使用说明书"
+    # 模拟 05 节点产出的 chunk 结构（file_title / title / parent_title / part / content）
     test_chunks = [
-        {"parent_title": "产品简介", "content": "华为 Mate 60 Pro 是华为推出的旗舰智能手机，搭载鸿蒙操作系统。"},
-        {"parent_title": "拍照功能", "content": "后置超光变摄像头，支持 4K 视频录制。"},
-        {"parent_title": "电池参数", "content": "电池容量 5000mAh，支持 88W 有线快充。"},
+        {"file_title": test_file_title, "title": "产品简介", "parent_title": "产品简介", "part": 1,
+         "content": "华为 Mate 60 Pro 是华为推出的旗舰智能手机，搭载鸿蒙操作系统。"},
+        {"file_title": test_file_title, "title": "拍照功能", "parent_title": "拍照功能", "part": 1,
+         "content": "后置超光变摄像头，支持 4K 视频录制。"},
+        {"file_title": test_file_title, "title": "电池参数", "parent_title": "电池参数", "part": 1,
+         "content": "电池容量 5000mAh，支持 88W 有线快充。"},
     ]
-    result = step_2_call_llm_return_item_name(test_chunks, "华为 Mate 60 Pro 手机使用说明书")
-    print("识别结果:", result)
+
+    test_state = create_default_state(
+        task_id=test_task_id,
+        file_title=test_file_title,
+        chunks=test_chunks,
+    )
+
+    final_state = node_item_name_recognition(test_state)
+
+    # 验收断言
+    assert final_state["item_name"], "item_name 不应为空"
+    assert all(c.get("item_name") == final_state["item_name"] for c in final_state["chunks"]), "每个 chunk 都应回填 item_name"
+    # 注意：get_done_task_list / get_running_task_list 返回的是中文展示名（_to_cn 转换过），不是英文节点名
+    assert "主体名称识别" in get_done_task_list(test_task_id), "done 列表应有本节点"
+    assert "主体名称识别" not in get_running_task_list(test_task_id), "running 列表不应残留本节点"
+
+    print("item_name:", final_state["item_name"])
+    print("chunk[0]['item_name']:", final_state["chunks"][0].get("item_name"))
+    print("running:", get_running_task_list(test_task_id))
+    print("done:", get_done_task_list(test_task_id))
+    print("整节点测试通过")

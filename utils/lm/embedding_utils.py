@@ -41,7 +41,7 @@ def get_bge_m3_ef():
             use_fp16=use_fp16,
             normalize_embeddings=True  # 模型原生对稠密+稀疏向量做L2归一化
         )
-        logger.success("BGE-M3模型初始化成功，已开启原生L2归一化")
+        logger.info("BGE-M3模型初始化成功，已开启原生L2归一化")
         return _bge_m3_ef
     except Exception as e:
         logger.error(f"BGE-M3模型初始化失败：{str(e)}", exc_info=True)
@@ -88,7 +88,7 @@ def generate_embeddings(texts):
             "dense": [emb.tolist() for emb in embeddings["dense"]],  # 嵌套列表，与输入文本一一对应
             "sparse": processed_sparse  # 字典列表，模型已做L2归一化
         }
-        logger.success(f"{len(texts)}条文本向量生成完成，格式已适配工业级使用")
+        logger.info(f"{len(texts)}条文本向量生成完成，格式已适配工业级使用")
         return result
 
     except Exception as e:
