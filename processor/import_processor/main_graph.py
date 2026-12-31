@@ -99,23 +99,30 @@ kb_import_app = workflow.compile()
 
 
 if __name__ == "__main__":
+    from utils.path_util import PROJECT_ROOT
+
     logger.info("===== 开始测试 =====")
-    # 构建初始状态
-    initial_state = create_default_state(local_file_path="万用表RS-12的使用.pdf")
+    initial_state = create_default_state(
+        task_id="test-full-flow-001",
+        local_file_path=str(PROJECT_ROOT / "doc" / "万用表RS-12的使用1.pdf"),
+    )
+
     final_state = None
+    for event in kb_import_app.stream(initial_state):
+        for node_name, node_state in event.items():
+            logger.info(f"节点: {node_name}")
+            final_state = node_state
 
-    # 只输出更最终的状态值（字典形式），不包含节点名称、执行日志、元数据等额外信息
-    # for event in kb_import_app.stream(initial_state):
-    #     for key, value in event.items():
-    #         logger.info(f"节点: {key}")
-    #         final_state = value
+    summary = {}
+    for k, v in final_state.items():
+        if k == "embeddings_content":
+            summary[k] = f"<{len(v)} 条，含 dense_vector(1024) / sparse_vector，已省略>"
+        elif k == "md_content":
+            summary[k] = f"<{len(v)} 字符，已省略>"
+        else:
+            summary[k] = v
+    logger.info(f"最终状态摘要: {json.dumps(summary, indent=2, ensure_ascii=False, default=str)}")
 
-    kb_import_app.invoke(initial_state)
-    # 格式化输出最终状态
-    logger.info(f"最终状态: {json.dumps(final_state, indent=4, ensure_ascii=False)}")
-
-    logger.info("图结构:")
-    # uv add grandalf
-    kb_import_app.get_graph().print_ascii()
-
-    logger.info("===== 测试结束 =====")
+    # 想确认向量真的在，就只看第一条的规模
+    first = final_state["embeddings_content"][0]
+    logger.info(f"首条向量检查: dense 维度={len(first['dense_vector'])}, sparse 词数={len(first['sparse_vector'])}")
